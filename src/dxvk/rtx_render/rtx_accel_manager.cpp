@@ -869,10 +869,25 @@ namespace dxvk {
         blasEntry->buildGeometries[0].geometry.triangles.pNext = nullptr;
       }
 
+      // A dynamic BLAS is built in object space, its instances carry the transform. The cached build geometry can
+      // still point into the transform buffer from a frame in which this mesh was part of a merged BLAS.
+      blasEntry->buildGeometries[0].geometry.triangles.transformData.deviceAddress = 0;
+
+      // Geometry that has not changed since it was created is built once and traced every frame. If it changes later,
+      // the flags no longer match and validateUpdateMode forces a rebuild with update support.
+      const bool useFastTrace = RtxOptions::preferFastTraceForStaticBlas() &&
+                                blasEntry->input.getSkinningState().numBones == 0 &&
+                                !blasEntry->input.usesVertexShader &&
+                                blasEntry->frameCreated != kInvalidFrameIndex &&
+                                blasEntry->frameLastUpdated == blasEntry->frameCreated;
+
       VkAccelerationStructureBuildGeometryInfoKHR buildInfo {};
       buildInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
       buildInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-      buildInfo.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR | additionalAccelerationStructureFlags();
+      buildInfo.flags = (useFastTrace
+        ? VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR
+        : (VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR))
+        | additionalAccelerationStructureFlags();
       buildInfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
       buildInfo.geometryCount = 1;
       buildInfo.pGeometries = blasEntry->buildGeometries.data();
