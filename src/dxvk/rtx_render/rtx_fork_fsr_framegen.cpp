@@ -129,6 +129,11 @@ namespace dxvk {
 
   // Static callback for frame generation dispatch  
   // pUserCtx is the ffx::Context value (void*) for the frame gen context
+  // The prepare dispatch runs on the CS thread and the generation dispatch on the thread that presents. Both register
+  // and unregister dynamic resources of the same FFX effect context, which the SDK does not synchronize.
+  // Only hold this around the dispatches: ffxConfigure can wait for the presenting thread.
+  static std::mutex g_fsrFrameGenDispatchMutex;
+
   static ffxReturnCode_t frameGenCallback(ffxDispatchDescFrameGeneration* params, void* pUserCtx) {
     // pUserCtx IS the context (void*), pass its address as required by ffxDispatch
     ffxContext ctx = static_cast<ffxContext>(pUserCtx);
@@ -186,6 +191,7 @@ namespace dxvk {
       }
     }
 
+    std::lock_guard<std::mutex> dispatchLock(g_fsrFrameGenDispatchMutex);
     return ffxDispatch(&ctx, &params->header);
   }
 
@@ -957,7 +963,11 @@ namespace dxvk {
     prepareDesc.header.pNext = &cameraInfo.header;
 
     Logger::debug(str::format("FSR FG: Dispatching prepare pass for frame ", fgFrameId));
-    ffx::ReturnCode retCode = ffx::Dispatch(frameGenCtx, prepareDesc);
+    ffx::ReturnCode retCode;
+    {
+      std::lock_guard<std::mutex> dispatchLock(g_fsrFrameGenDispatchMutex);
+      retCode = ffx::Dispatch(frameGenCtx, prepareDesc);
+    }
     if (retCode != ffx::ReturnCode::Ok) {
       Logger::err(str::format("FSR FG: Failed to dispatch prepare pass: ", static_cast<int>(retCode)));
       if (m_swapchain != VK_NULL_HANDLE)
