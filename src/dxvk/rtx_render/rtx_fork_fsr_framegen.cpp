@@ -1316,8 +1316,16 @@ namespace dxvk {
     fsrFrameGen.waitForPresents();
     
     // Destroy old FFX contexts - this releases the swapchain proxy
+    const bool ownedByProxy = fsrFrameGen.isSwapchainContextCreated();
     fsrFrameGen.destroyContexts();
     m_contextCreated = false;
+
+    if (ownedByProxy) {
+      // The proxy destroyed its swapchain with its context. Clear the handle, so that the base class only
+      // destroys the image views and semaphores and does not destroy the swapchain a second time.
+      m_swapchain = VK_NULL_HANDLE;
+      destroySwapchain();
+    }
     
     // Now call base implementation to create a new normal swapchain
     VkResult result = vk::Presenter::recreateSwapChain(desc);

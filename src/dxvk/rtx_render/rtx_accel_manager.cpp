@@ -410,8 +410,20 @@ namespace dxvk {
     return newBlas;
   }
 
-  static void trackBlasBuildResources(const Rc<DxvkContext>& ctx, DxvkBarrierSet& execBarriers, const BlasEntry* blasEntry) {
+  // Tracks the lifetime of a BLAS's source geometry. The barriers for the build inputs are only collected here;
+  // buildBlases records them once, before the builds. A BLAS that is neither built nor refit needs no barrier.
+  static void trackBlasBuildResources(const Rc<DxvkContext>& ctx, DxvkBarrierSet& execBarriers, const BlasEntry* blasEntry, bool needsBarrier) {
     auto& positionBuffer = blasEntry->modifiedGeometryData.positionBuffer.buffer();
+    auto& indexBuffer = blasEntry->modifiedGeometryData.indexBuffer.buffer();
+
+    auto& cb = ctx->getCommandList();
+
+    cb->trackResource<DxvkAccess::Read>(indexBuffer);
+    cb->trackResource<DxvkAccess::Read>(positionBuffer);
+
+    if (!needsBarrier) {
+      return;
+    }
 
     execBarriers.accessBuffer(
       positionBuffer->getSliceHandle(),
@@ -420,21 +432,12 @@ namespace dxvk {
       VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
       VK_ACCESS_SHADER_READ_BIT);
 
-    auto& indexBuffer = blasEntry->modifiedGeometryData.indexBuffer.buffer();
-
     execBarriers.accessBuffer(
       indexBuffer->getSliceHandle(),
       indexBuffer->info().stages,
       indexBuffer->info().access,
       VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
       VK_ACCESS_SHADER_READ_BIT);
-
-    auto& cb = ctx->getCommandList();
-
-    cb->trackResource<DxvkAccess::Read>(indexBuffer);
-    cb->trackResource<DxvkAccess::Read>(positionBuffer);
-
-    execBarriers.recordCommands(cb);
   }
 
   void AccelManager::mergeInstancesIntoBlas(Rc<DxvkContext> ctx, 
@@ -812,7 +815,7 @@ namespace dxvk {
         }
 
         // Track the lifetime and states of the source geometry buffers
-        trackBlasBuildResources(ctx, execBarriers, blasEntry);
+        trackBlasBuildResources(ctx, execBarriers, blasEntry, true);
       }
     }
 
@@ -948,7 +951,7 @@ namespace dxvk {
       m_activeDynamicBlases.push_back(blasEntry->dynamicBlas);
 
       // Track the lifetime and states of the source geometry buffers
-      trackBlasBuildResources(ctx, execBarriers, blasEntry);
+      trackBlasBuildResources(ctx, execBarriers, blasEntry, update || build);
     }
 
     // Copy the instance transform data to the device (only needed on full rebuild path;
@@ -1933,7 +1936,7 @@ namespace dxvk {
     static constexpr const char* names[] = { "TLAS_Opaque", "TLAS_NonOpaque", "TLAS_SSS" };
     ScopedGpuProfileZone(ctx, names[type]);
     // TLAS always uses BUILD mode, so it does not need the extra storage for updates.
-    const VkBuildAccelerationStructureFlagsKHR flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR | additionalAccelerationStructureFlags();
+    const VkBuildAccelerationStructureFlagsKHR flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR | additionalAccelerationStructureFlags();
 
     const auto& vkd = m_device->vkd();
 

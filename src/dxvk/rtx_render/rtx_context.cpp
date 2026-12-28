@@ -1709,6 +1709,10 @@ namespace dxvk {
       if (!frame.pending) {
         continue;
       }
+      // A recycled query can report its previous result until the GPU has run its reset, so leave the frame time to finish.
+      if (m_device->getCurrentFrameId() < frame.frameId + 16) {
+        continue;
+      }
       std::array<DxvkQueryData, 64> data;
       bool ready = true;
       for (uint32_t i = 0; i < frame.count; ++i) {
