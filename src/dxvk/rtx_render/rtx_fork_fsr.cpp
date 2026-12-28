@@ -146,6 +146,8 @@ namespace dxvk {
 
   void DxvkFSR::onDeactivation() {
     if (m_upscalingContext) {
+      // Frames in flight can still use the context's resources, as for XeSS.
+      device()->waitForIdle();
       destroyFSRContext();
     }
     m_initialized = false;
@@ -260,6 +262,8 @@ namespace dxvk {
     ScopedCpuProfileZone();
     
     if (m_upscalingContext) {
+      // Frames in flight can still use the context's resources, as for XeSS.
+      device()->waitForIdle();
       destroyFSRContext();
     }
 
