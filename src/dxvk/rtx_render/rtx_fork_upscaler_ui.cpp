@@ -196,6 +196,10 @@ namespace dxvk {
           dlfgMfgModeCombo.getKey(&DxvkDLFG::maxInterpolatedFramesObject());
         }
       }
+
+      if (RtxOptions::frameGenerationType() == FrameGenerationType::FSR) {
+        RemixGui::Checkbox("FSR Frame Generation Debug View", &DxvkFSRFrameGen::debugViewObject());
+      }
     }
 
     void showFsrUpscalerSettings(const Rc<DxvkContext>& ctx) {

@@ -26,6 +26,7 @@
 #include "rtx_context.h"
 #include "rtx_scene_manager.h"
 #include "rtx_camera.h"
+#include "rtx_matrix_helpers.h"
 #include "../util/util_once.h"
 #include "../util/util_global_time.h"
 #include "../dxvk_device.h"
@@ -50,6 +51,9 @@
 #define FFX_API_ENTRY
 
 #include <vector>
+#include <cfloat>
+#include <chrono>
+#include <cmath>
 #include <mutex>
 #include <map>
 #include <unordered_map>
@@ -134,6 +138,10 @@ namespace dxvk {
   // Only hold this around the dispatches: ffxConfigure can wait for the presenting thread.
   static std::mutex g_fsrFrameGenDispatchMutex;
 
+  // Set by the prepare of a frame, read by the generation dispatch of the same frame. A reset shows the real frame
+  // again instead of interpolating across a camera cut.
+  static std::atomic<bool> g_fsrFrameGenReset = false;
+
   static ffxReturnCode_t frameGenCallback(ffxDispatchDescFrameGeneration* params, void* pUserCtx) {
     // pUserCtx IS the context (void*), pass its address as required by ffxDispatch
     ffxContext ctx = static_cast<ffxContext>(pUserCtx);
@@ -189,6 +197,10 @@ namespace dxvk {
         Logger::warn(str::format("FSR FG: Missing presentColor for frame ", params->frameID, ", skipping generation dispatch"));
         return FFX_API_RETURN_ERROR_PARAMETER;
       }
+    }
+
+    if (g_fsrFrameGenReset.load(std::memory_order_acquire)) {
+      params->reset = true;
     }
 
     std::lock_guard<std::mutex> dispatchLock(g_fsrFrameGenDispatchMutex);
@@ -530,12 +542,17 @@ namespace dxvk {
     createFg.displaySize = { displayWidth, displayHeight };
     createFg.maxRenderSize = { displayWidth, displayHeight };
 
-    // Flags: HDR, inverted depth (common in Remix)
+    // The primary depth uses the projection of the game and is not reversed unless the game reverses it (see the
+    // DepthInverted flags of DLSS and XeSS). With the wrong direction, FFX takes the background as the closest
+    // surface and foreground objects ghost. The far plane is passed with the prepare dispatch, so it is not infinite.
+    // The motion vectors are calculated without the jittered matrices, so there is no jitter to cancel.
     createFg.flags = 0;
-    createFg.flags |= FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED | FFX_FRAMEGENERATION_ENABLE_DEPTH_INFINITE;
-    createFg.flags |= FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE;
-    // Primary screen-space motion vectors are generated from jittered projections, so let FG cancel jitter internally.
-    createFg.flags |= FFX_FRAMEGENERATION_ENABLE_MOTION_VECTORS_JITTER_CANCELLATION;
+    if (m_depthInverted) {
+      createFg.flags |= FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED;
+    }
+    if (backBufferFormat == VK_FORMAT_R16G16B16A16_SFLOAT) {
+      createFg.flags |= FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE;
+    }
     if (m_asyncWorkloadsSupported)
       createFg.flags |= FFX_FRAMEGENERATION_ENABLE_ASYNC_WORKLOAD_SUPPORT;
 
@@ -570,9 +587,16 @@ namespace dxvk {
       return;
     }
 
+    {
+      std::lock_guard<std::mutex> lock(m_hudLessMutex);
+      m_hudLessFormat = backBufferFormat == VK_FORMAT_R16G16B16A16_SFLOAT ? VK_FORMAT_UNDEFINED : backBufferFormat;
+    }
+
+    m_contextDepthInverted = m_depthInverted;
     m_frameGenContextCreated = true;
     m_initialized = true;
-    Logger::info("FSR FG: Frame gen context created successfully");
+    Logger::info(str::format("FSR FG: Frame gen context created successfully, format=", static_cast<int>(backBufferFormat),
+      " depthInverted=", m_contextDepthInverted));
   }
 
   void DxvkFSRFrameGen::destroyContexts() {
@@ -622,6 +646,76 @@ namespace dxvk {
     }
     m_hdr10Output = false;
     m_preparedForPresent.store(false, std::memory_order_release);
+    {
+      std::lock_guard<std::mutex> lock(m_hudLessMutex);
+      m_hudLessFormat = VK_FORMAT_UNDEFINED;
+      m_hudLess = nullptr;
+      m_hudLessRing = {};
+    }
+    onPresented();
+  }
+
+  void DxvkFSRFrameGen::copyHudLessColor(Rc<DxvkContext> ctx, const Rc<DxvkImage>& source) {
+    std::lock_guard<std::mutex> lock(m_hudLessMutex);
+    m_hudLess = nullptr;
+    if (m_hudLessFormat == VK_FORMAT_UNDEFINED || source == nullptr) {
+      return;
+    }
+
+    // FFX extracts the UI by comparing this image with the back buffer. The final output has 16 bits per channel, so
+    // the rounding of the 8 bit back buffer alone made dark pixels count as UI, which are not interpolated.
+    // A copy in the format of the back buffer is rounded the same way.
+    Rc<DxvkImage>& slot = m_hudLessRing[m_hudLessIndex];
+    m_hudLessIndex = (m_hudLessIndex + 1) % kHudLessRingSize;
+    const VkExtent3D extent = source->info().extent;
+
+    if (slot == nullptr || slot->info().extent != extent || slot->info().format != m_hudLessFormat) {
+      DxvkImageCreateInfo info;
+      info.type        = VK_IMAGE_TYPE_2D;
+      info.format      = m_hudLessFormat;
+      info.flags       = 0;
+      info.sampleCount = VK_SAMPLE_COUNT_1_BIT;
+      info.extent      = extent;
+      info.numLayers   = 1;
+      info.mipLevels   = 1;
+      // FFX copies the hudless image into its previous interpolation source.
+      info.usage       = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+      info.stages      = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+      info.access      = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+      info.tiling      = VK_IMAGE_TILING_OPTIMAL;
+      info.layout      = VK_IMAGE_LAYOUT_UNDEFINED;
+
+      slot = m_device->createImage(info, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, DxvkMemoryStats::Category::RTXRenderTarget, "FSR FG hudless");
+      ctx->changeImageLayout(slot, VK_IMAGE_LAYOUT_GENERAL);
+    }
+
+    RtxContext::blitImageHelper(ctx, source, slot, VK_FILTER_NEAREST);
+    m_hudLess = slot;
+  }
+
+  void DxvkFSRFrameGen::waitForPreviousPresent() {
+    // The generation dispatch runs inside the present of its frame on the submission thread, and FFX only keeps the
+    // motion vectors and depth of the last prepare for it. Preparing the next frame before that dispatch would
+    // interpolate the frame with the data of the wrong one.
+    constexpr uint32_t kMaxTimeouts = 4;
+
+    std::unique_lock<std::mutex> lock(m_presentOrderMutex);
+    if (m_presentPending && m_presentOrderTimeouts < kMaxTimeouts) {
+      if (m_presentOrderCond.wait_for(lock, std::chrono::milliseconds(100), [this] { return !m_presentPending; })) {
+        m_presentOrderTimeouts = 0;
+      } else if (++m_presentOrderTimeouts == kMaxTimeouts) {
+        Logger::warn("FSR FG: Prepared frames are not presented in order, no longer waiting for presents");
+      }
+    }
+    m_presentPending = false;
+  }
+
+  void DxvkFSRFrameGen::onPresented() {
+    {
+      std::lock_guard<std::mutex> lock(m_presentOrderMutex);
+      m_presentPending = false;
+    }
+    m_presentOrderCond.notify_all();
   }
 
   void DxvkFSRFrameGen::setFrameGenerationPresentColorSource(const Resources::Resource& presentColorSource) {
@@ -790,14 +884,28 @@ namespace dxvk {
     // This avoids SDK-side fallback to proxy swapchain color when HUDLessColor is unset.
     // With an HDR10 swap chain the proxy reads PQ, so the hudless image is the PQ encode of that output.
     const bool hdr10 = m_hdr10Output && m_hdr10HudLess != nullptr;
-    config.HUDLessColor = createFfxResourceFromImage(
-      hdr10 ? m_hdr10HudLess : m_presentColorSource,
-      FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ,
-      FFX_API_RESOURCE_USAGE_READ_ONLY);
+    {
+      std::lock_guard<std::mutex> lock(m_hudLessMutex);
+      if (m_hudLessFormat != VK_FORMAT_UNDEFINED) {
+        // The copy stays in the general layout, which is the unordered access state of FFX.
+        config.HUDLessColor = createFfxResourceFromImage(
+          m_hudLess,
+          FFX_API_RESOURCE_STATE_UNORDERED_ACCESS,
+          FFX_API_RESOURCE_USAGE_READ_ONLY);
+      } else {
+        config.HUDLessColor = createFfxResourceFromImage(
+          hdr10 ? m_hdr10HudLess : m_presentColorSource,
+          FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ,
+          FFX_API_RESOURCE_USAGE_READ_ONLY);
+      }
+    }
 
     config.flags = m_swapchainContextCreated
       ? 0
       : FFX_FRAMEGENERATION_FLAG_NO_SWAPCHAIN_CONTEXT_NOTIFY;
+    if (debugView()) {
+      config.flags |= FFX_FRAMEGENERATION_FLAG_DRAW_DEBUG_VIEW;
+    }
     config.allowAsyncWorkloads = m_asyncWorkloadsSupported;
     config.onlyPresentGenerated = false;
 
@@ -831,10 +939,21 @@ namespace dxvk {
     uint64_t frameId,
     float deltaTimeMs)
   {
+    // Same convention as the projection that wrote the primary depth
+    DecomposeProjectionParams projection;
+    decomposeProjection(camera.getViewToProjectionf(), projection);
+    m_depthInverted = projection.isReverseZ;
+
     if (!m_frameGenContextCreated) {
       return;
     }
 
+    if (m_contextDepthInverted != projection.isReverseZ) {
+      ONCE(Logger::warn("FSR FG: The depth direction of the camera differs from the frame generation context"));
+    }
+
+    waitForPreviousPresent();
+    g_fsrFrameGenReset.store(resetHistory, std::memory_order_release);
     m_preparedForPresent.store(false, std::memory_order_release);
 
     if (motionVectors == nullptr || depth == nullptr) {
@@ -901,9 +1020,11 @@ namespace dxvk {
     };
 
     // Get camera info
-    float cameraNear = camera.getNearPlane();
-    float cameraFar = camera.getFarPlane();
-    float fovY = camera.getFov();
+    const float projectionNear = std::min(std::fabs(projection.nearPlane), std::fabs(projection.farPlane));
+    const float projectionFar = std::max(std::fabs(projection.nearPlane), std::fabs(projection.farPlane));
+    const float cameraNear = std::isfinite(projectionNear) && projectionNear > 0.0f ? projectionNear : camera.getNearPlane();
+    const float cameraFar = std::isfinite(projectionFar) ? std::min(projectionFar, cameraNear * 1.0e7f) : cameraNear * 1.0e7f;
+    const float fovY = camera.getFov();
     
     // Get jitter - FSR expects negative jitter offset
     float jitter[2];
@@ -933,9 +1054,11 @@ namespace dxvk {
     prepareDesc.cameraNear = cameraNear;
     prepareDesc.cameraFar = cameraFar;
     prepareDesc.cameraFovAngleVertical = fovY;
-    prepareDesc.viewSpaceToMetersFactor = 1.0f;
-    prepareDesc.depth = createFfxResource(depth, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ, FFX_API_RESOURCE_USAGE_DEPTHTARGET);
-    prepareDesc.motionVectors = createFfxResource(motionVectors, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ, FFX_API_RESOURCE_USAGE_READ_ONLY);
+    prepareDesc.viewSpaceToMetersFactor = 1.0f / RtxOptions::getMeterToWorldUnitScale();
+    // Both are color images in the general layout. The depth target usage would make FFX create a view with a depth
+    // format and the depth aspect, which is not valid for the R32_SFLOAT primary depth.
+    prepareDesc.depth = createFfxResource(depth, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, FFX_API_RESOURCE_USAGE_READ_ONLY);
+    prepareDesc.motionVectors = createFfxResource(motionVectors, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, FFX_API_RESOURCE_USAGE_READ_ONLY);
     // View-model animation frequently violates the single-camera assumption used by FG reprojection.
     // Reset FG history on those frames to reduce persistent first-person trails.
     prepareDesc.unused_reset = resetHistory || viewModelActive;
@@ -973,7 +1096,13 @@ namespace dxvk {
       if (m_swapchain != VK_NULL_HANDLE)
         configureFrameGeneration(m_swapchain, m_frameId, false);
     } else {
-      Logger::debug("FSR FG: Prepare dispatch successful");
+      ONCE(Logger::info(str::format("FSR FG: First prepare: render=", renderWidth, "x", renderHeight,
+        " near=", cameraNear, " far=", cameraFar, " fov=", fovY, " depthInverted=", projection.isReverseZ,
+        " jitter=", jitter[0], ",", jitter[1], " viewModel=", viewModelActive)));
+      {
+        std::lock_guard<std::mutex> lock(m_presentOrderMutex);
+        m_presentPending = true;
+      }
       m_preparedForPresent.store(true, std::memory_order_release);
     }
   }
@@ -994,6 +1123,14 @@ namespace dxvk {
   // ============================================================================
   // DxvkFSRFGPresenter implementation
   // ============================================================================
+
+  // The format of the hudless image and of the copies that FFX keeps of it. SDR output uses the format of the swap
+  // chain, everything else the format of the path traced output.
+  static VkFormat getFrameGenFormat(const VkSurfaceFormatKHR& swapchainFormat) {
+    const bool isSdr = swapchainFormat.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    const bool isUnorm8 = swapchainFormat.format == VK_FORMAT_R8G8B8A8_UNORM || swapchainFormat.format == VK_FORMAT_B8G8R8A8_UNORM;
+    return isSdr && isUnorm8 ? swapchainFormat.format : VK_FORMAT_R16G16B16A16_SFLOAT;
+  }
 
   DxvkFSRFGPresenter::DxvkFSRFGPresenter(
     Rc<DxvkDevice> device,
@@ -1132,9 +1269,7 @@ namespace dxvk {
     
     VkPhysicalDevice physDevice = m_device->adapter()->handle();
     VkDevice vkDevice = m_device->handle();
-    // Frame generation source is Remix path-traced final output, which is
-    // allocated as R16G16B16A16_SFLOAT in resource setup.
-    VkFormat backBufferFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+    const VkFormat backBufferFormat = getFrameGenFormat(m_info.format);
 
     VkSwapchainCreateInfoKHR swapInfo = buildSwapchainCreateInfoFromPresenter(
       m_info,
@@ -1251,6 +1386,7 @@ namespace dxvk {
         info.pResults = nullptr;
 
         VkResult presentResult = replacedPresent(m_device->queues().present.queueHandle, &info);
+        fsrFrameGen.onPresented();
         if (presentResult != VK_SUCCESS && presentResult != VK_SUBOPTIMAL_KHR)
           return presentResult;
 
@@ -1351,8 +1487,7 @@ namespace dxvk {
     // Re-wrap swapchain and re-create frame generation context with new display params.
     VkPhysicalDevice physDevice = m_device->adapter()->handle();
     VkDevice vkDevice = m_device->handle();
-    // Keep frame generation context format aligned with path-traced source.
-    VkFormat backBufferFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+    const VkFormat backBufferFormat = getFrameGenFormat(m_info.format);
 
     VkSwapchainCreateInfoKHR swapInfo = buildSwapchainCreateInfoFromPresenter(
       m_info,
@@ -1428,6 +1563,7 @@ namespace dxvk {
       // creation/recreation. It must not be derived from the composite output
       // size here, since the two differ while upscaling.
       fsrFrameGen.setFrameGenerationPresentColorSource(hudLessBackBuffer);
+      fsrFrameGen.copyHudLessColor(&ctx, hudLessBackBuffer.image);
 
       // prepareFrameGeneration() calls configureFrameGeneration() internally;
       // AMD's docs require configure before the prepare dispatch. The

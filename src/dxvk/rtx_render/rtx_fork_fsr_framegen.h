@@ -33,7 +33,9 @@
 
 #include <vulkan/vulkan.h>
 #include <cstdint>
+#include <array>
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
 
 // No FFX forward declarations here - FFX's ffxContext is "typedef void*"
@@ -83,6 +85,13 @@ namespace dxvk {
      * the intended interpolation source image.
      */
     void setFrameGenerationPresentColorSource(const Resources::Resource& presentColorSource);
+
+    /**
+     * \brief Copies the image without the HUD into the format of the back buffer
+     *
+     * FFX finds the HUD by comparing it with the back buffer. No-op for HDR output.
+     */
+    void copyHudLessColor(Rc<DxvkContext> ctx, const Rc<DxvkImage>& source);
 
     /**
      * \brief Encodes the frame generation source to HDR10
@@ -156,6 +165,8 @@ namespace dxvk {
     // RTX_OPTION accessors
     RTX_OPTION_ENV("rtx.fsrfg", bool, enable, false, "RTX_FSRFG_ENABLE", 
       "Enables FSR 3 frame generation which generates interpolated frames to increase framerate.");
+    RTX_OPTION("rtx.fsrfg", bool, debugView, false,
+      "Shows the debug view of FSR frame generation: motion vector fields, disocclusion masks and interpolation sources.");
 
     /**
      * \brief Create swapchain proxy context
@@ -189,6 +200,10 @@ namespace dxvk {
     bool registerPresentColorOverrideForFrame(const Rc<DxvkImage>& presentColorImage, uint64_t frameId);
     bool consumePreparedFrameForPresent() { return m_preparedForPresent.exchange(false, std::memory_order_acq_rel); }
     uint64_t getFrameGenFrameId() const { return m_frameId; }
+    // Called on the CS thread before anything of the next frame is prepared.
+    void waitForPreviousPresent();
+    // Called on the submission thread once the present, and the generation dispatch inside of it, is done.
+    void onPresented();
 
     // FFX contexts - using void* (FFX's ffxContext is typedef void*)
     void* m_swapChainContext = nullptr;
@@ -219,6 +234,22 @@ namespace dxvk {
     uint2 m_swapchainSize = { 0, 0 };    // Swapchain/output resolution (for generationRect)
     uint64_t m_frameId = 0;
     std::atomic<bool> m_preparedForPresent = false;
+
+    std::mutex m_presentOrderMutex;
+    std::condition_variable m_presentOrderCond;
+    bool m_presentPending = false;
+    uint32_t m_presentOrderTimeouts = 0;
+
+    // Depth direction of the last camera, and the one the frame generation context was created with
+    std::atomic<bool> m_depthInverted = false;
+    bool m_contextDepthInverted = false;
+
+    static constexpr uint32_t kHudLessRingSize = 4;
+    std::mutex m_hudLessMutex;
+    std::array<Rc<DxvkImage>, kHudLessRingSize> m_hudLessRing;
+    Rc<DxvkImage> m_hudLess = nullptr;
+    uint32_t m_hudLessIndex = 0;
+    VkFormat m_hudLessFormat = VK_FORMAT_UNDEFINED;
 
     // Replaced Vulkan functions from swapchain proxy
     PFN_vkAcquireNextImageKHR m_replacedAcquireNextImageKHR = nullptr;
