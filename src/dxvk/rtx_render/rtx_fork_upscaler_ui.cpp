@@ -147,13 +147,16 @@ namespace dxvk {
           case FrameGenerationType::FSR:
             if (!fsrFrameGen(ctx).supportsFSRFrameGen()) {
               ImGui::TextColored(kStatusFault, "Status: unavailable - FSR Frame Generation is not supported here.");
-              if (!fsrRuntimeAvailable()) {
-                ImGui::TextWrapped("amd_fidelityfx_vk.dll was not found next to d3d9.dll.");
+              if (!fsrFrameGenerationAvailable()) {
+                ImGui::TextWrapped(str::format(fsrMissingDll(true), " was not found next to d3d9.dll.").c_str());
               }
             } else if (!DxvkFSRFrameGen::enable()) {
               ImGui::TextColored(kStatusFault, "Status: selected but inactive.");
             } else {
-              ImGui::TextColored(kStatusActive, "Status: active - FSR Frame Generation, 2x.");
+              const std::string versionName = fsrFrameGen(ctx).getVersionName();
+              ImGui::TextColored(kStatusActive, str::format("Status: active - ",
+                versionName.empty() ? "FSR Frame Generation" : versionName, ", 2x",
+                ffxVersionMajor(versionName) >= kFfxFirstMlMajorVersion ? " (machine learning)." : ".").c_str());
             }
             break;
         }
@@ -198,7 +201,10 @@ namespace dxvk {
       }
 
       if (RtxOptions::frameGenerationType() == FrameGenerationType::FSR) {
-        RemixGui::Checkbox("FSR Frame Generation Debug View", &DxvkFSRFrameGen::debugViewObject());
+        // The ML version has no debug view.
+        if (ffxVersionMajor(fsrFrameGen(ctx).getVersionName()) < kFfxFirstMlMajorVersion) {
+          RemixGui::Checkbox("FSR Frame Generation Debug View", &DxvkFSRFrameGen::debugViewObject());
+        }
       }
     }
 
@@ -213,6 +219,24 @@ namespace dxvk {
       uint32_t inputHeight = 0;
       ctx->getCommonObjects()->metaFSR().getInputSize(inputWidth, inputHeight);
       ImGui::TextWrapped(str::format("Render Resolution: ", inputWidth, "x", inputHeight).c_str());
+
+      DxvkFSR& fsr = ctx->getCommonObjects()->metaFSR();
+      switch (fsr.getStatus()) {
+        case DxvkFSR::Status::Pending:
+          break;
+        case DxvkFSR::Status::MachineLearning:
+          ImGui::TextColored(kStatusActive, str::format("Status: active - ", fsr.getVersionName(), " (machine learning).").c_str());
+          break;
+        case DxvkFSR::Status::NonMachineLearning:
+          ImGui::TextColored(kStatusActive, str::format("Status: active - ", fsr.getVersionName(), ".").c_str());
+          break;
+        case DxvkFSR::Status::Failed:
+          ImGui::TextColored(kStatusFault, "Status: failed - the image is not upscaled. The log has the reason.");
+          break;
+      }
+      if (fsr.hasMlVersion()) {
+        RemixGui::Checkbox("Use Non-ML AMD FSR Upscaling", &DxvkFSR::FSROptions::forceNonMlObject());
+      }
     }
 
     void showSharedSharpnessSlider() {

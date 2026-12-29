@@ -20,6 +20,7 @@
 * DEALINGS IN THE SOFTWARE.
 */
 
+#include "rtx_fork_fsr.h"
 #include "rtx_fork_fsr_framegen.h"
 #include "rtx_fork_hooks.h"
 #include "rtx_fork_tonemap.h"
@@ -41,10 +42,10 @@
 #pragma warning(push)
 #pragma warning(disable: 4005)
 
-#include <ffx_api/ffx_api.hpp>
-#include <ffx_api/ffx_framegeneration.hpp>
-#include <ffx_api/vk/ffx_api_vk.hpp>
-#include <ffx_api/vk/ffx_api_vk.h>
+#include <api/include/ffx_api.hpp>
+#include <framegeneration/include/ffx_framegeneration.hpp>
+#include <api/include/vk/ffx_api_vk.hpp>
+#include <framegeneration/include/vk/ffx_api_framegeneration_vk.hpp>
 
 #pragma warning(pop)
 #undef FFX_API_ENTRY
@@ -228,7 +229,7 @@ namespace dxvk {
     // The FidelityFX DLL is delay-loaded, so this probe must come first:
     // without it, every FFX entry point below would raise a delay-load
     // exception rather than returning an error code.
-    if (!fork_hooks::fsrRuntimeAvailable()) {
+    if (!fork_hooks::fsrFrameGenerationAvailable()) {
       return false;
     }
 
@@ -485,7 +486,11 @@ namespace dxvk {
     // CreateContext takes a reference to fill in the context handle
     ffx::Context& swapChainCtx = *reinterpret_cast<ffx::Context*>(&m_swapChainContext);
     
-    ffx::ReturnCode retCode = ffx::CreateContext(swapChainCtx, nullptr, createSwapChainDesc);
+    // Declares the API version this runtime was built against, which the Vulkan swapchain context requires.
+    ffx::CreateContextDescFrameGenerationSwapChainVersionVK swapChainVersionDesc{};
+    swapChainVersionDesc.version = FFX_FRAMEGENERATION_SWAPCHAIN_VK_VERSION;
+
+    ffx::ReturnCode retCode = ffx::CreateContext(swapChainCtx, nullptr, createSwapChainDesc, swapChainVersionDesc);
     if (retCode != ffx::ReturnCode::Ok) {
       Logger::err(str::format("FSR FG: Failed to create swapchain context: ", static_cast<int>(retCode)));
       return;
@@ -511,10 +516,12 @@ namespace dxvk {
     m_replacedQueuePresentKHR = replacementFunctions.pOutQueuePresentKHR;
     m_replacedGetSwapchainImagesKHR = replacementFunctions.pOutGetSwapchainImagesKHR;
     m_replacedSetHdrMetadataEXT = replacementFunctions.pOutSetHdrMetadataEXT;
+    m_replacedDestroySwapchain = replacementFunctions.pOutDestroySwapchainFFXAPI;
+    m_proxySwapchain = pSwapchain ? *pSwapchain : VK_NULL_HANDLE;
 
     m_asyncWorkloadsSupported = asyncQueueInfo.queueHandle != VK_NULL_HANDLE;
     m_swapchainContextCreated = true;
-    Logger::info("FSR FG: Swapchain proxy created successfully");
+    Logger::info(str::format("FSR FG: Swapchain proxy created successfully, version=", ffxProviderVersionName(swapChainCtx)));
   }
 
   void DxvkFSRFrameGen::createFrameGenContext(
@@ -533,9 +540,13 @@ namespace dxvk {
 
     // Create backend for Vulkan
     ffx::CreateBackendVKDesc backendDesc{};
-    backendDesc.vkDevice = device;
-    backendDesc.vkPhysicalDevice = physicalDevice;
-    backendDesc.vkDeviceProcAddr = vkGetDeviceProcAddr;
+    backendDesc.deviceContext.vkDevice = device;
+    backendDesc.deviceContext.vkPhysicalDevice = physicalDevice;
+    backendDesc.deviceContext.vkDeviceProcAddr = vkGetDeviceProcAddr;
+
+    // Declares the API version this runtime was built against, which turns on the V2 prepare dispatch.
+    ffx::CreateContextDescFrameGenerationVersion versionDesc{};
+    versionDesc.version = FFX_FRAMEGENERATION_VERSION;
 
     // Create frame generation context
     ffx::CreateContextDescFrameGeneration createFg{};
@@ -581,7 +592,7 @@ namespace dxvk {
     // m_frameGenContext is void* which IS ffx::Context (typedef void*)
     ffx::Context& frameGenCtx = *reinterpret_cast<ffx::Context*>(&m_frameGenContext);
     
-    ffx::ReturnCode retCode = ffx::CreateContext(frameGenCtx, nullptr, createFg, backendDesc);
+    ffx::ReturnCode retCode = ffx::CreateContext(frameGenCtx, nullptr, createFg, versionDesc, backendDesc);
     if (retCode != ffx::ReturnCode::Ok) {
       Logger::err(str::format("FSR FG: Failed to create frame gen context: ", static_cast<int>(retCode)));
       return;
@@ -592,10 +603,17 @@ namespace dxvk {
       m_hudLessFormat = backBufferFormat == VK_FORMAT_R16G16B16A16_SFLOAT ? VK_FORMAT_UNDEFINED : backBufferFormat;
     }
 
+    const std::string versionName = ffxProviderVersionName(frameGenCtx);
+    {
+      std::lock_guard<std::mutex> lock(m_versionNameMutex);
+      m_versionName = versionName;
+    }
+
     m_contextDepthInverted = m_depthInverted;
     m_frameGenContextCreated = true;
     m_initialized = true;
-    Logger::info(str::format("FSR FG: Frame gen context created successfully, format=", static_cast<int>(backBufferFormat),
+    Logger::info(str::format("FSR FG: Frame gen context created successfully, path=",
+      ffxVersionMajor(versionName) >= kFfxFirstMlMajorVersion ? "ML" : "non-ML", " version=", versionName, " format=", static_cast<int>(backBufferFormat),
       " depthInverted=", m_contextDepthInverted));
   }
 
@@ -618,6 +636,10 @@ namespace dxvk {
       ffx::DestroyContext(frameGenCtx);
       m_frameGenContext = nullptr;
       m_frameGenContextCreated = false;
+      {
+        std::lock_guard<std::mutex> lock(m_versionNameMutex);
+        m_versionName.clear();
+      }
       Logger::info("FSR FG: Frame gen context destroyed");
     }
 
@@ -626,6 +648,16 @@ namespace dxvk {
       ffx::DestroyContext(swapChainCtx);
       m_swapChainContext = nullptr;
       m_swapchainContextCreated = false;
+
+      // The proxy and the real swapchain behind it outlive the context. Left alive, they keep the window in use and
+      // the next swapchain fails with VK_ERROR_NATIVE_WINDOW_IN_USE_KHR.
+      if (m_proxySwapchain != VK_NULL_HANDLE && m_replacedDestroySwapchain != nullptr) {
+        m_replacedDestroySwapchain(m_device->handle(), m_proxySwapchain, nullptr, nullptr);
+      }
+      m_proxySwapchain = VK_NULL_HANDLE;
+      m_replacedDestroySwapchain = nullptr;
+      // FFX reads the configured swapchain handle as a pointer to its proxy, so a destroyed proxy must not stay configured.
+      asFrameGenConfig(m_frameGenConfig).swapChain = VK_NULL_HANDLE;
       m_asyncWorkloadsSupported = false;
       
       m_replacedAcquireNextImageKHR = nullptr;
@@ -903,7 +935,7 @@ namespace dxvk {
     config.flags = m_swapchainContextCreated
       ? 0
       : FFX_FRAMEGENERATION_FLAG_NO_SWAPCHAIN_CONTEXT_NOTIFY;
-    if (debugView()) {
+    if (debugView() && ffxVersionMajor(getVersionName()) < kFfxFirstMlMajorVersion) {
       config.flags |= FFX_FRAMEGENERATION_FLAG_DRAW_DEBUG_VIEW;
     }
     config.allowAsyncWorkloads = m_asyncWorkloadsSupported;
@@ -1037,7 +1069,7 @@ namespace dxvk {
     // Dispatch the prepare pass
     ffx::Context& frameGenCtx = *reinterpret_cast<ffx::Context*>(&m_frameGenContext);
     
-    ffx::DispatchDescFrameGenerationPrepare prepareDesc{};
+    ffx::DispatchDescFrameGenerationPrepareV2 prepareDesc{};
     prepareDesc.commandList = cmdBuffer;
     prepareDesc.frameID = fgFrameId;
     prepareDesc.flags = 0;
@@ -1061,29 +1093,18 @@ namespace dxvk {
     prepareDesc.motionVectors = createFfxResource(motionVectors, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, FFX_API_RESOURCE_USAGE_READ_ONLY);
     // View-model animation frequently violates the single-camera assumption used by FG reprojection.
     // Reset FG history on those frames to reduce persistent first-person trails.
-    prepareDesc.unused_reset = resetHistory || viewModelActive;
+    prepareDesc.reset = resetHistory || viewModelActive;
     
-    // Add camera info for better quality (FSR 3.1.4+)
-    ffx::DispatchDescFrameGenerationPrepareCameraInfo cameraInfo{};
-    Vector3 cameraPos = camera.getPosition(false);
-    Vector3 cameraUp = camera.getUp(false);
-    Vector3 cameraRight = camera.getRight(false);
-    Vector3 cameraForward = camera.getDirection(false);
-    cameraInfo.cameraPosition[0] = cameraPos.x;
-    cameraInfo.cameraPosition[1] = cameraPos.y;
-    cameraInfo.cameraPosition[2] = cameraPos.z;
-    cameraInfo.cameraUp[0] = cameraUp.x;
-    cameraInfo.cameraUp[1] = cameraUp.y;
-    cameraInfo.cameraUp[2] = cameraUp.z;
-    cameraInfo.cameraRight[0] = cameraRight.x;
-    cameraInfo.cameraRight[1] = cameraRight.y;
-    cameraInfo.cameraRight[2] = cameraRight.z;
-    cameraInfo.cameraForward[0] = cameraForward.x;
-    cameraInfo.cameraForward[1] = cameraForward.y;
-    cameraInfo.cameraForward[2] = cameraForward.z;
-
-    // Link camera info to prepare descriptor
-    prepareDesc.header.pNext = &cameraInfo.header;
+    const Vector3 cameraPos = camera.getPosition(false);
+    const Vector3 cameraUp = camera.getUp(false);
+    const Vector3 cameraRight = camera.getRight(false);
+    const Vector3 cameraForward = camera.getDirection(false);
+    for (uint32_t i = 0; i < 3; ++i) {
+      prepareDesc.cameraPosition[i] = cameraPos[i];
+      prepareDesc.cameraUp[i] = cameraUp[i];
+      prepareDesc.cameraRight[i] = cameraRight[i];
+      prepareDesc.cameraForward[i] = cameraForward[i];
+    }
 
     Logger::debug(str::format("FSR FG: Dispatching prepare pass for frame ", fgFrameId));
     ffx::ReturnCode retCode;

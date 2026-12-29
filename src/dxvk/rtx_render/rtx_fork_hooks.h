@@ -574,13 +574,25 @@ namespace dxvk {
     //
     // The FidelityFX runtime is delay-loaded (see the /DELAYLOAD link arg in
     // src/dxvk/meson.build), so every one of these hooks is safe to call on a
-    // machine with no amd_fidelityfx_vk.dll: they degrade to no-ops / "not
+    // machine with no amd_fidelityfx_loader_vk.dll: they degrade to no-ops / "not
     // supported" rather than raising a delay-load exception.
 
-    // True when amd_fidelityfx_vk.dll could be loaded in this process. Probed
+    // True when amd_fidelityfx_loader_vk.dll could be loaded in this process. Probed
     // once and latched. Every FFX entry point in the fork sits behind this.
     // Implementation in rtx_fork_fsr.cpp.
     bool fsrRuntimeAvailable();
+
+    // Returns true when the loader loads and it can find the effect DLL for upscaling.
+    // Implementation in rtx_fork_fsr.cpp.
+    bool fsrUpscalerAvailable();
+
+    // Returns true when the loader loads and it can find the effect DLL for frame generation.
+    // Implementation in rtx_fork_fsr.cpp.
+    bool fsrFrameGenerationAvailable();
+
+    // Returns the name of the DLL that makes upscaling or frame generation unavailable.
+    // Implementation in rtx_fork_fsr.cpp.
+    const char* fsrMissingDll(bool frameGeneration);
 
     // True when FSR is the selected upscaler *and* its pass is active this
     // frame. Called from RtxContext::getCurrentUpscaler.

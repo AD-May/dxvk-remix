@@ -140,7 +140,7 @@ namespace dxvk {
   enum class FrameGenerationType : int {
     None = 0,    // Frame generation disabled
     DLSS,        // NVIDIA DLSS Frame Generation (DLSS 3.0/4.0)
-    FSR          // AMD FSR 3 Frame Generation
+    FSR          // AMD FSR Frame Generation
   };
 
   namespace fork_hooks {

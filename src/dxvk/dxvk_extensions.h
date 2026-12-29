@@ -367,6 +367,12 @@ namespace dxvk {
     // NV-DXVK start:
     DxvkExt extShaderAtomicFloat              = { VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME,                DxvkExtMode::Optional };
     // NV-DXVK end
+
+    // The ML versions of AMD FSR. Disabled unless DxvkAdapter makes them Optional, which it does on AMD GPUs.
+    DxvkExt khrCooperativeMatrix              = { VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME,                 DxvkExtMode::Disabled };
+    DxvkExt extShaderFloat8                   = { "VK_EXT_shader_float8",                                   DxvkExtMode::Disabled };
+    DxvkExt khrComputeShaderDerivatives       = { VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME,         DxvkExtMode::Disabled };
+    DxvkExt extSubgroupSizeControl            = { VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME,              DxvkExtMode::Disabled };
   };
   
   /**

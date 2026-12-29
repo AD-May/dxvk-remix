@@ -37,6 +37,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
+#include <string>
 
 // No FFX forward declarations here - FFX's ffxContext is "typedef void*"
 // We use void* directly in this header to avoid conflicts
@@ -144,6 +145,12 @@ namespace dxvk {
      * \brief Check if frame generation is initialized
      */
     bool isInitialized() const { return m_initialized; }
+
+    // The version of AMD FSR Frame Generation that runs. Empty without a context.
+    std::string getVersionName() const {
+      std::lock_guard<std::mutex> lock(m_versionNameMutex);
+      return m_versionName;
+    }
 
     /**
      * \brief Get swapchain context (for presenter)
@@ -256,6 +263,13 @@ namespace dxvk {
     PFN_vkQueuePresentKHR m_replacedQueuePresentKHR = nullptr;
     PFN_vkGetSwapchainImagesKHR m_replacedGetSwapchainImagesKHR = nullptr;
     PFN_vkSetHdrMetadataEXT m_replacedSetHdrMetadataEXT = nullptr;
+
+    // The proxy swapchain outlives its context, so it is destroyed through this replacement function after the context.
+    void (*m_replacedDestroySwapchain)(VkDevice, VkSwapchainKHR, const VkAllocationCallbacks*, void*) = nullptr;
+    VkSwapchainKHR m_proxySwapchain = VK_NULL_HANDLE;
+
+    mutable std::mutex m_versionNameMutex;
+    std::string m_versionName;
     
     // Swapchain handle (set by presenter)
     VkSwapchainKHR m_swapchain = VK_NULL_HANDLE;
