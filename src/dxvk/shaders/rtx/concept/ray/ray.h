@@ -50,6 +50,32 @@ struct Ray
   float tMax;
 };
 
+// Vulkan requires finite rays, and hardware can fault or hang on others. An invalid ray hits nothing. The tests are on
+// the bits because the compiler may assume that floats are never NaN.
+RayDesc sanitizeRayDesc(RayDesc rayDesc)
+{
+  const uint3 originExponent = asuint(rayDesc.Origin) & 0x7f800000u;
+  const uint3 directionExponent = asuint(rayDesc.Direction) & 0x7f800000u;
+  const uint tMaxBits = asuint(rayDesc.TMax);
+
+  const bool isFinite =
+    originExponent.x != 0x7f800000u && originExponent.y != 0x7f800000u && originExponent.z != 0x7f800000u &&
+    directionExponent.x != 0x7f800000u && directionExponent.y != 0x7f800000u && directionExponent.z != 0x7f800000u;
+  const bool hasDirection = (directionExponent.x | directionExponent.y | directionExponent.z) != 0u;
+  // Positive, infinity included. Negative values and NaN are above.
+  const bool hasLength = tMaxBits <= 0x7f800000u;
+
+  if (!isFinite || !hasDirection || !hasLength)
+  {
+    rayDesc.Origin = float3(0.0f, 0.0f, 0.0f);
+    rayDesc.Direction = float3(0.0f, 0.0f, 1.0f);
+    rayDesc.TMin = 0.0f;
+    rayDesc.TMax = 0.0f;
+  }
+
+  return rayDesc;
+}
+
 RayDesc rayToRayDesc(Ray ray)
 {
   RayDesc rayDesc;
@@ -57,7 +83,7 @@ RayDesc rayToRayDesc(Ray ray)
   rayDesc.Direction = ray.direction;
   rayDesc.TMin = 0;
   rayDesc.TMax = ray.tMax;
-  return rayDesc;
+  return sanitizeRayDesc(rayDesc);
 }
 
 struct GBufferMemoryMinimalRay

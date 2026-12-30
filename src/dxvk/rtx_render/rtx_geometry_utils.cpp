@@ -273,6 +273,17 @@ namespace dxvk {
       ctx->beginRecording(ctx->getDevice()->createCommandList());
     }
 
+    // The main command list that was submitted before this one copied the unskinned vertices into the buffers that are
+    // written here. Its barriers cover only the stages of those buffers, which do not include compute shaders.
+    if (m_skinningNeedsBarrier) {
+      ctx->emitMemoryBarrier(0,
+        VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+        VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+      m_skinningNeedsBarrier = false;
+    }
+
     ScopedGpuProfileZone(ctx, "performSkinning");
 
     const auto normalVertexFormat = drawCallState.getGeometryData().normalBuffer.vertexFormat();
@@ -372,6 +383,24 @@ namespace dxvk {
       }
     }
     ++m_skinningCommands;
+  }
+
+  void RtxGeometryUtils::flushCommandList() {
+    if (m_skinningContext->getCommandList() == nullptr || m_skinningCommands == 0) {
+      return;
+    }
+
+    if (!m_skinningNeedsBarrier) {
+      // Make the skinned vertices visible to the BLAS builds and the shaders of the next command list.
+      m_skinningContext->emitMemoryBarrier(0,
+        VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+        VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT);
+    }
+
+    m_skinningContext->flushCommandList();
+    m_skinningNeedsBarrier = true;
   }
 
   void RtxGeometryUtils::dispatchViewModelCorrection(

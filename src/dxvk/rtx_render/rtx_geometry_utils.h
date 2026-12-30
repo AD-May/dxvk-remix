@@ -51,6 +51,7 @@ namespace dxvk {
     std::unique_ptr<RtxStagingDataAlloc> m_pSmoothNormalsHashData;
     Rc<DxvkContext> m_skinningContext;
     uint32_t m_skinningCommands = 0;
+    bool m_skinningNeedsBarrier = true;
 
   public:
     explicit RtxGeometryUtils(DxvkDevice* pDevice);
@@ -198,11 +199,7 @@ namespace dxvk {
       const RasterGeometry& input,
       RaytraceGeometry& geo);
 
-    inline void flushCommandList() {
-      if (m_skinningContext->getCommandList() != nullptr && m_skinningCommands > 0) {
-        m_skinningContext->flushCommandList();
-      }
-    }
+    void flushCommandList();
 
   private:
     static uint32_t calculateNumMicroTrianglesToBake(const BakeOpacityMicromapState& bakeState, const BakeOpacityMicromapDesc& desc, const uint32_t allowedNumMicroTriangleAlignment, const float bakingWeightScale, uint32_t& availableBakingBudget);

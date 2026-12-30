@@ -128,6 +128,11 @@ namespace dxvk {
   }
 
   PooledBlas::~PooledBlas() {
+    if (accelStructure != nullptr) {
+      if (RtxGpuBreadcrumbs* breadcrumbs = RtxGpuBreadcrumbs::get()) {
+        breadcrumbs->noteFreedRange(accelerationStructureReference, accelStructure->info().size, frameLastTouched);
+      }
+    }
     if (buildInfo.pGeometries) {
       delete[] buildInfo.pGeometries;
       buildInfo.pGeometries = nullptr;
@@ -411,6 +416,31 @@ namespace dxvk {
     return newBlas;
   }
 
+  Rc<PooledBlas> AccelManager::takeUnusedPooledBlas(size_t bufferSize) {
+    const uint32_t currentFrame = m_device->getCurrentFrameId();
+
+    for (Rc<PooledBlas>& blas : m_blasPool) {
+      // Keep a BLAS untouched for one extra frame for previous TLAS access, like the selection of the merged BLASes.
+      if (blas->accelStructure->info().size != bufferSize || blas->hasOmmAttachments ||
+          blas->frameLastTouched == kInvalidFrameIndex || blas->frameLastTouched + 2 > currentFrame) {
+        continue;
+      }
+
+      Rc<PooledBlas> result = std::move(blas);
+      blas = std::move(m_blasPool.back());
+      m_blasPool.pop_back();
+
+      // These describe the content for the merged BLASes.
+      result->topologyHash = kEmptyHash;
+      result->contentHash = kEmptyHash;
+      result->opacityMicromapSourceHash = kEmptyHash;
+      result->primitiveCounts.clear();
+      return result;
+    }
+
+    return nullptr;
+  }
+
   // Tracks the lifetime of a BLAS's source geometry. The barriers for the build inputs are only collected here;
   // buildBlases records them once, before the builds. A BLAS that is neither built nor refit needs no barrier.
   static void trackBlasBuildResources(const Rc<DxvkContext>& ctx, DxvkBarrierSet& execBarriers, const BlasEntry* blasEntry, bool needsBarrier) {
@@ -428,15 +458,16 @@ namespace dxvk {
 
     execBarriers.accessBuffer(
       positionBuffer->getSliceHandle(),
-      positionBuffer->info().stages,
-      positionBuffer->info().access,
+      // Skinning and other geometry passes write in a compute shader.
+      positionBuffer->info().stages | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      positionBuffer->info().access | VK_ACCESS_SHADER_WRITE_BIT,
       VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
       VK_ACCESS_SHADER_READ_BIT);
 
     execBarriers.accessBuffer(
       indexBuffer->getSliceHandle(),
-      indexBuffer->info().stages,
-      indexBuffer->info().access,
+      indexBuffer->info().stages | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      indexBuffer->info().access | VK_ACCESS_SHADER_WRITE_BIT,
       VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
       VK_ACCESS_SHADER_READ_BIT);
   }
@@ -890,7 +921,8 @@ namespace dxvk {
       buildInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
       buildInfo.flags = (useFastTrace
         ? VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR
-        : (VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR))
+        : (VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR |
+           (RtxOptions::rebuildAnimatedBlas() ? 0 : VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR)))
         | additionalAccelerationStructureFlags();
       buildInfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
       buildInfo.geometryCount = 1;
@@ -920,7 +952,11 @@ namespace dxvk {
           // This also ensures the dynamic blas resource that's still being used by previous TLAS is properly tracked for the next frame
           m_blasPool.push_back(std::move(selectedBlas));
         }
-        selectedBlas = createPooledBlas(sizeInfo.accelerationStructureSize, "BLAS Dynamic");
+        // A rebuild changes the layout that the previous TLAS refers to, so it never happens in place.
+        selectedBlas = takeUnusedPooledBlas(sizeInfo.accelerationStructureSize);
+        if (selectedBlas == nullptr) {
+          selectedBlas = createPooledBlas(sizeInfo.accelerationStructureSize, "BLAS Dynamic");
+        }
       }
 
       assert(selectedBlas.ptr());
@@ -1342,6 +1378,10 @@ namespace dxvk {
                                  (selectedBlas->contentHash == newContentHash) &&
                                  (newContentHash != kEmptyHash);
       selectedBlas->contentHash = newContentHash;
+
+      if (!canSkipBuild && RtxOptions::rebuildAnimatedBlas()) {
+        buildInfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+      }
 
       if (!canSkipBuild) {
         // Use the selected BLAS for the build

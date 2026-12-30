@@ -254,6 +254,9 @@ private:
   // Dynamic BLASes that the previous TLAS references
   std::vector<Rc<PooledBlas>> m_previousDynamicBlases;
 
+  // Removes a BLAS of exactly this size that no TLAS in use references from the pool. Null if there is none.
+  Rc<PooledBlas> takeUnusedPooledBlas(size_t bufferSize);
+
   // --- Dynamics-only rebuild cached state ---
   // Per-bucket cache from the last build.  Each entry corresponds to one merged
   // BLAS bucket and stores all the data needed to restore its portion of

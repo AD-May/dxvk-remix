@@ -24,6 +24,7 @@
 #include <array>
 #include <atomic>
 #include <string>
+#include <vector>
 
 #include "rtx_common_object.h"
 #include "../dxvk_buffer.h"
@@ -68,6 +69,9 @@ namespace dxvk {
 
     void dump(const char* reason) const;
 
+    // Remembers the address of a destroyed acceleration structure, to recognize it in the address of a GPU fault.
+    void noteFreedRange(uint64_t address, uint64_t size, uint32_t frameLastTouched);
+
     // The breadcrumbs of the device, for callbacks that have no device. Null before creation and after destruction.
     static RtxGpuBreadcrumbs* get() {
       return s_instance.load(std::memory_order_acquire);
@@ -76,6 +80,7 @@ namespace dxvk {
   private:
     static constexpr uint32_t kEntryCount = 1024;
     static constexpr uint32_t kMemoryLogInterval = 2400;
+    static constexpr uint32_t kFreedRangeCount = 8192;
 
     struct Entry {
       const char* label = nullptr;
@@ -88,7 +93,15 @@ namespace dxvk {
       std::atomic<uint32_t> recorded = { 0 };
     };
 
+    struct FreedRange {
+      uint64_t address = 0;
+      uint64_t size = 0;
+      uint32_t frameLastTouched = 0;
+      uint32_t frameFreed = 0;
+    };
+
     void initialize();
+    void dumpFault() const;
     std::string getMemoryUsage() const;
 
     static std::atomic<RtxGpuBreadcrumbs*> s_instance;
@@ -97,6 +110,10 @@ namespace dxvk {
     std::array<StreamState, StreamCount> m_streams;
     uint32_t m_frameCounter = 0;
     bool m_initialized = false;
+
+    mutable dxvk::mutex m_freedMutex;
+    std::vector<FreedRange> m_freedRanges;
+    uint32_t m_freedNext = 0;
   };
 
 } // namespace dxvk

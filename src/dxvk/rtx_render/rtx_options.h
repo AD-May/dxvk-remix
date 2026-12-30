@@ -488,6 +488,7 @@ namespace dxvk {
     RTX_OPTION("rtx", uint32_t, minPrimsInDynamicBLAS, 1000, "The minimum number of triangles required to promote a mesh to it's own BLAS, otherwise it lands in the merged BLAS with multiple other meshes.");
     RTX_OPTION("rtx", uint32_t, maxPrimsInMergedBLAS, 50000, "The maximum number of triangles for a mesh that can be in the merged BLAS.  ");
     RTX_OPTION_FLAG("rtx", bool, forceMergeAllMeshes, false, RtxOptionFlags::NoSave, "Force merges all meshes into as few BLAS as possible.  This is generally not desirable for performance, but can be a useful debugging tool.");
+    RTX_OPTION("rtx", bool, rebuildAnimatedBlas, true, "Rebuilds the BLAS of a mesh that changes every frame, such as a skinned mesh, instead of refitting it in place.");
     RTX_OPTION("rtx", bool, preferFastTraceForStaticBlas, true, "Builds the BLAS of a mesh that does not change with the fast trace flag and without update support. It takes longer to build, but is built once and traces faster.");
     RTX_OPTION_FLAG("rtx", bool, minimizeBlasMerging, false, RtxOptionFlags::NoSave, "Minimize BLAS merging to the minimum possible, this option tries to give all meshes their own BLAS.  This is generally not desirable forperformance, but can be a useful debugging tool.");
 

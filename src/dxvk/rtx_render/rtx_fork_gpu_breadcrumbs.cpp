@@ -85,7 +85,8 @@ namespace dxvk {
     }
 #endif
 
-    Logger::info(str::format("[Breadcrumbs] ", m_buffer != nullptr ? "enabled" : "not available"));
+    Logger::info(str::format("[Breadcrumbs] ", m_buffer != nullptr ? "enabled" : "not available",
+      m_device->extensions().extDeviceFault ? ", fault addresses enabled" : ", fault addresses not available"));
     s_instance.store(this, std::memory_order_release);
   }
 
@@ -134,8 +135,70 @@ namespace dxvk {
     return result;
   }
 
+  void RtxGpuBreadcrumbs::noteFreedRange(uint64_t address, uint64_t size, uint32_t frameLastTouched) {
+    std::lock_guard<dxvk::mutex> lock(m_freedMutex);
+
+    if (m_freedRanges.size() < kFreedRangeCount) {
+      m_freedRanges.emplace_back();
+    }
+    m_freedRanges[m_freedNext] = { address, size, frameLastTouched, uint32_t(m_device->getCurrentFrameId()) };
+    m_freedNext = (m_freedNext + 1) % kFreedRangeCount;
+  }
+
+  void RtxGpuBreadcrumbs::dumpFault() const {
+#ifdef VK_EXT_device_fault
+    if (!m_device->extensions().extDeviceFault || m_device->vkd()->vkGetDeviceFaultInfoEXT == nullptr) {
+      Logger::err("[Fault] VK_EXT_device_fault is not available");
+      return;
+    }
+
+    VkDeviceFaultCountsEXT counts = { VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT };
+    VkResult vr = m_device->vkd()->vkGetDeviceFaultInfoEXT(m_device->handle(), &counts, nullptr);
+    if (vr != VK_SUCCESS) {
+      Logger::err(str::format("[Fault] no information: ", vr));
+      return;
+    }
+
+    std::vector<VkDeviceFaultAddressInfoEXT> addresses(counts.addressInfoCount);
+    std::vector<VkDeviceFaultVendorInfoEXT> vendorInfos(counts.vendorInfoCount);
+    VkDeviceFaultInfoEXT info = { VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT };
+    info.pAddressInfos = addresses.data();
+    info.pVendorInfos = vendorInfos.data();
+    counts.vendorBinarySize = 0;
+    vr = m_device->vkd()->vkGetDeviceFaultInfoEXT(m_device->handle(), &counts, &info);
+    if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) {
+      Logger::err(str::format("[Fault] no information: ", vr));
+      return;
+    }
+
+    Logger::err(str::format("[Fault] ", info.description, ", addresses=", counts.addressInfoCount, " vendorInfos=", counts.vendorInfoCount));
+    for (uint32_t i = 0; i < counts.vendorInfoCount; i++) {
+      Logger::err(str::format("[Fault]   ", vendorInfos[i].description, " code=0x", std::hex, vendorInfos[i].vendorFaultCode, " data=0x", vendorInfos[i].vendorFaultData));
+    }
+
+    std::lock_guard<dxvk::mutex> lock(m_freedMutex);
+    for (uint32_t i = 0; i < counts.addressInfoCount; i++) {
+      const VkDeviceFaultAddressInfoEXT& address = addresses[i];
+      // 0 none, 1 invalid read, 2 invalid write, 3 invalid execute, 4 to 6 instruction pointers
+      Logger::err(str::format("[Fault]   type=", uint32_t(address.addressType), " address=0x", std::hex, address.reportedAddress, " precision=0x", address.addressPrecision));
+
+      const uint64_t precision = std::max<uint64_t>(address.addressPrecision, 1);
+      const uint64_t first = address.reportedAddress & ~(precision - 1);
+      const uint64_t last = first + precision - 1;
+      for (const FreedRange& range : m_freedRanges) {
+        if (range.address <= last && first < range.address + range.size) {
+          Logger::err(str::format("[Fault]     in a freed BLAS address=0x", std::hex, range.address, " size=0x", range.size, std::dec,
+            " last used in frame ", range.frameLastTouched, ", freed in frame ", range.frameFreed));
+        }
+      }
+    }
+#endif
+  }
+
   void RtxGpuBreadcrumbs::dump(const char* reason) const {
     Logger::err(str::format("[Breadcrumbs] GPU lost during ", reason, ", present frame=", m_device->getCurrentFrameId(), getMemoryUsage()));
+
+    dumpFault();
 
     if (m_buffer == nullptr) {
       Logger::err("[Breadcrumbs] not available");

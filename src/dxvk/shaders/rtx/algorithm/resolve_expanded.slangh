@@ -151,7 +151,7 @@ void TraceRayCustom<payload_t : IBasePayloadState>(
       rayQuery.TraceRayInline(                                                            \
         topLevelAS,                                                                       \
         forkCandidateRayFlags(flags), uint(payload.rayMask),                              \
-        currentRay                                                                        \
+        sanitizeRayDesc(currentRay)                                                       \
       );                                                                                  \
                                                                                           \
       while (rayQuery.Proceed())                                                          \

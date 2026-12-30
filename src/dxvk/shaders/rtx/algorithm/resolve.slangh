@@ -910,7 +910,7 @@ void resolveVertexUnorderedParticles<
     rayDesc.Direction = ray.direction;
     rayDesc.TMin = 0;
     rayDesc.TMax = ray.tMax;
-    rayQuery.TraceRayInline(unorderedTLAS, RAY_FLAGS, rayMask, rayDesc);
+    rayQuery.TraceRayInline(unorderedTLAS, RAY_FLAGS, rayMask, sanitizeRayDesc(rayDesc));
   }
 
   numInteractions = 0;
@@ -1260,7 +1260,7 @@ void resolveVertexUnordered<
     rayDesc.Direction = ray.direction;
     rayDesc.TMin = 0;
     rayDesc.TMax = ray.tMax;
-    rayQuery.TraceRayInline(unorderedTLAS, RAY_FLAGS, rayMask, rayDesc);
+    rayQuery.TraceRayInline(unorderedTLAS, RAY_FLAGS, rayMask, sanitizeRayDesc(rayDesc));
   }
 
   // Note: The number of actual relevant hits along the unordered traversal.

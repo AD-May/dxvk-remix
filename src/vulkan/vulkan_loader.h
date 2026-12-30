@@ -445,6 +445,10 @@ namespace dxvk::vk {
     #endif
     // NV-DXVK end
 
+    #ifdef VK_EXT_device_fault
+    VULKAN_FN(vkGetDeviceFaultInfoEXT);
+    #endif
+
     #ifdef VK_AMD_buffer_marker
     VULKAN_FN(vkCmdWriteBufferMarkerAMD);
     #endif

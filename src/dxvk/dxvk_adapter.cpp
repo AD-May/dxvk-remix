@@ -387,9 +387,10 @@ namespace dxvk {
           DxvkDeviceFeatures  enabledFeatures) {
     DxvkDeviceExtensions devExtensions;
 
-    std::array<DxvkExt*, 45> devExtensionList = {{
+    std::array<DxvkExt*, 46> devExtensionList = {{
       &devExtensions.amdMemoryOverallocationBehaviour,
       &devExtensions.amdBufferMarker,
+      &devExtensions.extDeviceFault,
       &devExtensions.amdShaderFragmentMask,
       &devExtensions.ext4444Formats,
       &devExtensions.extConservativeRasterization,
@@ -971,6 +972,18 @@ namespace dxvk {
 
     if (devExtensions.amdMemoryOverallocationBehaviour)
       overallocInfo.pNext = std::exchange(info.pNext, &overallocInfo);
+
+#ifdef VK_EXT_device_fault
+    VkPhysicalDeviceFaultFeaturesEXT deviceFaultFeatures = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT };
+    if (devExtensions.extDeviceFault) {
+      VkPhysicalDeviceFeatures2 faultFeatures2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &deviceFaultFeatures };
+      m_vki->vkGetPhysicalDeviceFeatures2(m_handle, &faultFeatures2);
+      deviceFaultFeatures.deviceFaultVendorBinary = VK_FALSE;
+      deviceFaultFeatures.pNext = nullptr;
+      if (deviceFaultFeatures.deviceFault)
+        deviceFaultFeatures.pNext = std::exchange(info.pNext, &deviceFaultFeatures);
+    }
+#endif
 
     // NV-DXVK start: Integrate Aftermath
     if (devExtensions.nvDeviceDiagnostics && instance->options().enableAftermath)

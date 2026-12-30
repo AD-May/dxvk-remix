@@ -48,7 +48,7 @@ bool forkLodFadeFindCoplanarHit(Ray ray, SurfaceInteraction surfaceInteraction, 
 
   const uint flags = RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES;
   RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES> rayQuery;
-  rayQuery.TraceRayInline(topLevelAS, flags, uint(rayMask), slab);
+  rayQuery.TraceRayInline(topLevelAS, flags, uint(rayMask), sanitizeRayDesc(slab));
 
   while (rayQuery.Proceed())
   {
