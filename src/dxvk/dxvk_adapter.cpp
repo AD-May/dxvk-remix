@@ -980,8 +980,10 @@ namespace dxvk {
       m_vki->vkGetPhysicalDeviceFeatures2(m_handle, &faultFeatures2);
       deviceFaultFeatures.deviceFaultVendorBinary = VK_FALSE;
       deviceFaultFeatures.pNext = nullptr;
-      if (deviceFaultFeatures.deviceFault)
-        deviceFaultFeatures.pNext = std::exchange(info.pNext, &deviceFaultFeatures);
+      if (deviceFaultFeatures.deviceFault) {
+        deviceFaultFeatures.pNext = const_cast<void*>(info.pNext);
+        info.pNext = &deviceFaultFeatures;
+      }
     }
 #endif
 
