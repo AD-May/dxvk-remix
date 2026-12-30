@@ -39,6 +39,7 @@
 #include "rtx_neural_radiance_cache.h"
 #include "rtx_sharc.h"
 #include "rtx_fork_hooks.h"
+#include "rtx_fork_gpu_breadcrumbs.h"
 #include "rtx_ray_reconstruction.h"
 #include "rtx_xess.h"
 #include "rtx_rtxdi_rayquery.h"
@@ -1702,6 +1703,8 @@ namespace dxvk {
 
   void RtxContext::beginGpuStageTiming() {
     m_gpuStageSlot = -1;
+    m_common->metaGpuBreadcrumbs().onFrame(m_device->getCurrentFrameId());
+    markGpuBreadcrumb("BeforeRtx");
     if (!(gpuStages() || RtxAtmosphere::cloudProfilingLog()) || !m_device->adapter()->deviceProperties().limits.timestampComputeAndGraphics) {
       return;
     }
@@ -1785,7 +1788,23 @@ namespace dxvk {
     recordGpuStageTiming("Begin");
   }
 
+  void RtxContext::markGpuBreadcrumb(const char* label) {
+    uint32_t flags = RtxGpuBreadcrumbs::None;
+    if (m_resetHistory) {
+      flags |= RtxGpuBreadcrumbs::HistoryReset;
+    }
+    if (getSceneManager().getCamera().isCameraCut()) {
+      flags |= RtxGpuBreadcrumbs::CameraCut;
+    }
+    m_common->metaGpuBreadcrumbs().mark(getCmdBuffer(DxvkCmdBuffer::ExecBuffer), RtxGpuBreadcrumbs::Render,
+      label, m_device->getCurrentFrameId(), flags);
+  }
+
   void RtxContext::recordGpuStageTiming(const char* label) {
+    // The begin of the timing has its own breadcrumb, and the end is marked for every frame below.
+    if (std::strcmp(label, "Begin") != 0 && std::strcmp(label, "OutputAndFrameGeneration") != 0) {
+      markGpuBreadcrumb(label);
+    }
     if (m_gpuStageSlot < 0) {
       return;
     }
@@ -1818,6 +1837,7 @@ namespace dxvk {
   }
 
   void RtxContext::endGpuStageTiming() {
+    markGpuBreadcrumb("OutputAndFrameGeneration");
     if (m_gpuStageSlot >= 0) {
       recordGpuStageTiming("OutputAndFrameGeneration");
       if (m_gpuStageSlot >= 0) {
@@ -2572,6 +2592,8 @@ namespace dxvk {
 
     // flush the residue
     tryHandleSky(nullptr, nullptr);
+
+    markGpuBreadcrumb("EndOfCommandList");
 
     m_device->submitCommandList(
       this->endRecording(),

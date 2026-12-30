@@ -22,6 +22,7 @@
 
 #include "rtx_fork_fsr.h"
 #include "rtx_fork_fsr_framegen.h"
+#include "rtx_fork_gpu_breadcrumbs.h"
 #include "rtx_fork_hooks.h"
 #include "rtx_fork_tonemap.h"
 #include "rtx_context.h"
@@ -58,6 +59,7 @@
 #include <mutex>
 #include <map>
 #include <unordered_map>
+#include <utility>
 
 namespace dxvk {
 
@@ -142,6 +144,7 @@ namespace dxvk {
   // Set by the prepare of a frame, read by the generation dispatch of the same frame. A reset shows the real frame
   // again instead of interpolating across a camera cut.
   static std::atomic<bool> g_fsrFrameGenReset = false;
+  static std::atomic<bool> g_fsrFrameGenAsync = false;
 
   static ffxReturnCode_t frameGenCallback(ffxDispatchDescFrameGeneration* params, void* pUserCtx) {
     // pUserCtx IS the context (void*), pass its address as required by ffxDispatch
@@ -204,8 +207,25 @@ namespace dxvk {
       params->reset = true;
     }
 
+    uint32_t flags = RtxGpuBreadcrumbs::None;
+    if (params->reset) {
+      flags |= RtxGpuBreadcrumbs::HistoryReset;
+    }
+    if (g_fsrFrameGenAsync.load(std::memory_order_acquire)) {
+      flags |= RtxGpuBreadcrumbs::AsyncQueue;
+    }
+    const auto mark = [params, flags](const char* label) {
+      if (RtxGpuBreadcrumbs* breadcrumbs = RtxGpuBreadcrumbs::get()) {
+        breadcrumbs->mark(reinterpret_cast<VkCommandBuffer>(params->commandList), RtxGpuBreadcrumbs::FrameGeneration,
+          label, params->frameID, flags);
+      }
+    };
+
     std::lock_guard<std::mutex> dispatchLock(g_fsrFrameGenDispatchMutex);
-    return ffxDispatch(&ctx, &params->header);
+    mark("BeforeGeneration");
+    const ffxReturnCode_t result = ffxDispatch(&ctx, &params->header);
+    mark("Generation");
+    return result;
   }
 
   DxvkFSRFrameGen::DxvkFSRFrameGen(DxvkDevice* device)
@@ -938,7 +958,8 @@ namespace dxvk {
     if (debugView() && ffxVersionMajor(getVersionName()) < kFfxFirstMlMajorVersion) {
       config.flags |= FFX_FRAMEGENERATION_FLAG_DRAW_DEBUG_VIEW;
     }
-    config.allowAsyncWorkloads = m_asyncWorkloadsSupported;
+    config.allowAsyncWorkloads = m_asyncWorkloadsSupported && asyncWorkloads();
+    g_fsrFrameGenAsync.store(config.allowAsyncWorkloads, std::memory_order_release);
     config.onlyPresentGenerated = false;
 
     // Set generation rect to full swapchain/output size (not render size)
@@ -985,8 +1006,18 @@ namespace dxvk {
     }
 
     waitForPreviousPresent();
-    g_fsrFrameGenReset.store(resetHistory, std::memory_order_release);
     m_preparedForPresent.store(false, std::memory_order_release);
+
+    if (pauseOnHistoryReset() && resetHistory) {
+      m_resetAfterPause = true;
+      if (m_swapchain != VK_NULL_HANDLE) {
+        configureFrameGeneration(m_swapchain, frameId != 0 ? frameId : (m_frameId + 1), false);
+      }
+      return;
+    }
+
+    resetHistory |= std::exchange(m_resetAfterPause, false);
+    g_fsrFrameGenReset.store(resetHistory, std::memory_order_release);
 
     if (motionVectors == nullptr || depth == nullptr) {
       Logger::warn("FSR FG: Skipping prepare pass - motion vectors or depth is missing");

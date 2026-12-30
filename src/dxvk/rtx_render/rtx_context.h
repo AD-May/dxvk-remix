@@ -218,6 +218,7 @@ namespace dxvk {
     void dispatchIntegrate(const Resources::RaytracingOutput& rtOutput);
 
     RTX_OPTION("rtx.profile", bool, gpuStages, false, "Log sampled GPU stage timings every 120 rendered frames. Diagnostic timestamps can affect overlap; disable for performance comparisons.");
+    void markGpuBreadcrumb(const char* label);
     void beginGpuStageTiming();
     void endGpuStageTiming();
     struct GpuStageFrame {

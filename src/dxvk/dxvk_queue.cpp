@@ -27,6 +27,8 @@
 #include "rtx_render/rtx_nsight_capture.h"
 // NV-DXVK end
 
+#include "rtx_render/rtx_fork_gpu_breadcrumbs.h"
+
 #include "NvLowLatencyVk.h"
 #include "GFSDK_Aftermath_GpuCrashDump.h"
 
@@ -147,6 +149,8 @@ namespace dxvk {
     if (m_gpuCrashHandled.exchange(true)) {
       return;
     }
+
+    m_device->getCommon()->metaGpuBreadcrumbs().dump(reason);
 
     // The submission queue is destroyed and its threads are joined before the
     // device's common objects, so the scene manager and recorder are alive here.

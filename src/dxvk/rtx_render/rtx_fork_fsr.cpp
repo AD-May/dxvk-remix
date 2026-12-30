@@ -304,6 +304,9 @@ namespace dxvk {
     ScopedCpuProfileZone();
     
     if (m_upscalingContext) {
+      // Frames in flight can still use the resources of the old context. A new render resolution waits for them
+      // elsewhere, but toggling auto exposure or rtx.fsr.forceNonMl gets here without a wait.
+      device()->waitForIdle();
       destroyFSRContext();
     }
 

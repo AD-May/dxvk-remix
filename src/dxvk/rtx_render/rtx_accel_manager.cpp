@@ -30,6 +30,7 @@
 #include "rtx_opacity_micromap_manager.h"
 #include "rtx_scene_manager.h"
 #include "rtx_accel_manager.h"
+#include "rtx_fork_gpu_breadcrumbs.h"
 #include "rtx_point_instancer_system.h"
 #include "rtx_fork_hooks.h"
 
@@ -1879,6 +1880,8 @@ namespace dxvk {
         m_transformBuffer != nullptr ? m_transformBuffer->getDeviceAddress() : 0,
         instanceTransforms);
       ctx->vkCmdBuildAccelerationStructuresKHR(blasToBuild.size(), blasToBuild.data(), blasRangesToBuild.data());
+      ctx->getCommonObjects()->metaGpuBreadcrumbs().mark(ctx->getCmdBuffer(DxvkCmdBuffer::ExecBuffer),
+        RtxGpuBreadcrumbs::Render, "BuildBlases", m_device->getCurrentFrameId());
 
       execBarriers.accessBuffer(
        m_scratchBuffer->getSliceHandle(),
@@ -1936,6 +1939,9 @@ namespace dxvk {
       // Ray tracing and ray queries in compute shaders read the TLAS after its build.
       VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
       VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
+
+    ctx->getCommonObjects()->metaGpuBreadcrumbs().mark(ctx->getCmdBuffer(DxvkCmdBuffer::ExecBuffer),
+      RtxGpuBreadcrumbs::Render, "BuildTlas", m_device->getCurrentFrameId());
 
     // Release the scratch memory so it can be reused by rest of the frame.
     m_scratchBuffer = nullptr;

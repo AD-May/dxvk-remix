@@ -96,6 +96,7 @@ namespace dxvk {
   class SparseRendering;
   class DxvkFSR;
   class DxvkFSRFrameGen;
+  class RtxGpuBreadcrumbs;
   class DxvkRCAS;
 
   class NGXContext;
@@ -272,6 +273,10 @@ namespace dxvk {
       return m_fsrFrameGen.get();
     }
 
+    RtxGpuBreadcrumbs& metaGpuBreadcrumbs() {
+      return m_gpuBreadcrumbs.get();
+    }
+
     DxvkRCAS& metaRCAS() {
       return m_rcas.get();
     }
@@ -446,6 +451,7 @@ namespace dxvk {
     Active<DxvkXeSS>                        m_xess;
     Active<DxvkFSR>                         m_fsr;
     Active<DxvkFSRFrameGen>                 m_fsrFrameGen;
+    Active<RtxGpuBreadcrumbs>               m_gpuBreadcrumbs;
     Active<DxvkRCAS>                        m_rcas;
     Active<CompositePass>                   m_composite;
     Active<GpuCrashPass>                    m_gpuCrash;

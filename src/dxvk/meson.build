@@ -245,6 +245,8 @@ dxvk_src = files([
   'rtx_render/rtx_fork_fsr.h',
   'rtx_render/rtx_fork_fsr_framegen.cpp',
   'rtx_render/rtx_fork_fsr_framegen.h',
+  'rtx_render/rtx_fork_gpu_breadcrumbs.cpp',
+  'rtx_render/rtx_fork_gpu_breadcrumbs.h',
   'rtx_render/rtx_fork_game_state.h',
   'rtx_render/rtx_fork_game_textures.cpp',
   'rtx_render/rtx_fork_game_textures_keyed.cpp',

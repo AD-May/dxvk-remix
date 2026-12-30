@@ -34,6 +34,7 @@
 #include "rtx_render/rtx_xess.h"
 #include "rtx_render/rtx_fork_fsr.h"
 #include "rtx_render/rtx_fork_fsr_framegen.h"
+#include "rtx_render/rtx_fork_gpu_breadcrumbs.h"
 #include "rtx_render/rtx_fork_rcas.h"
 #include "rtx_render/rtx_external_effects.h"
 
@@ -584,6 +585,7 @@ namespace dxvk {
     m_xess(device),
     m_fsr(device),
     m_fsrFrameGen(device),
+    m_gpuBreadcrumbs(device),
     m_rcas(device),
     m_composite(device),
     m_gpuCrash(device),
@@ -623,6 +625,7 @@ namespace dxvk {
     m_dlss.get().onDestroy();
     m_dlfg.get().onDestroy();
     m_fsrFrameGen.get().onDestroy();
+    m_gpuBreadcrumbs.get().onDestroy();
     // NV-DXVK start: Shut down NGX after releasing its features
     m_device->waitForIdle();
     m_ngxContext.get().shutdown();

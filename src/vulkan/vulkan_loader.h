@@ -445,6 +445,10 @@ namespace dxvk::vk {
     #endif
     // NV-DXVK end
 
+    #ifdef VK_AMD_buffer_marker
+    VULKAN_FN(vkCmdWriteBufferMarkerAMD);
+    #endif
+
     #ifdef VK_NVX_image_view_handle
     VULKAN_FN(vkGetImageViewHandleNVX);
     VULKAN_FN(vkGetImageViewAddressNVX);

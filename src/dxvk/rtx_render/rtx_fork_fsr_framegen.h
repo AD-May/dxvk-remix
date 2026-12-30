@@ -174,6 +174,10 @@ namespace dxvk {
       "Enables FSR 3 frame generation which generates interpolated frames to increase framerate.");
     RTX_OPTION("rtx.fsrfg", bool, debugView, false,
       "Shows the debug view of FSR frame generation: motion vector fields, disocclusion masks and interpolation sources.");
+    RTX_OPTION("rtx.fsrfg", bool, asyncWorkloads, true,
+      "Runs the generation of FSR frame generation on the async compute queue. Off runs it on the graphics queue, which is slower.");
+    RTX_OPTION("rtx.fsrfg", bool, pauseOnHistoryReset, false,
+      "Stops FSR frame generation for the frames that reset the temporal history, such as camera cuts, instead of passing the reset on.");
 
     /**
      * \brief Create swapchain proxy context
@@ -225,6 +229,7 @@ namespace dxvk {
     bool m_frameGenContextCreated = false;
     bool m_frameGenEnabled = false;
     bool m_asyncWorkloadsSupported = false;
+    bool m_resetAfterPause = false;
     Rc<DxvkImage> m_presentColorSource = nullptr;
     Rc<DxvkImageView> m_presentColorSourceView = nullptr;
 
