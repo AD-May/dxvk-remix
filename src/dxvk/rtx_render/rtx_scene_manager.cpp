@@ -624,7 +624,8 @@ namespace dxvk {
     AssetChanges changes;
     const bool changedSync = m_pReplacer->checkForChanges(ctx);
     const bool appliedRebuild = m_pReplacer->applyPendingRebuilds(ctx, changes);
-    if (m_enqueueDelayedClear || changedSync) {
+    const bool clearedScene = m_enqueueDelayedClear || changedSync;
+    if (clearedScene) {
       clear(ctx, true);
       m_enqueueDelayedClear = false;
     } else if (appliedRebuild) {
@@ -633,7 +634,8 @@ namespace dxvk {
 
     m_cameraManager.onFrameEnd();
     m_instanceManager.onFrameEnd();
-    m_previousFrameSceneAvailable = raytracedThisFrame && RtxOptions::enablePreviousTLAS();
+    // clear() destroys the BLASes that the TLAS of this frame references, so the next frame must not trace it.
+    m_previousFrameSceneAvailable = raytracedThisFrame && !clearedScene && RtxOptions::enablePreviousTLAS();
 
     if (raytracedThisFrame) {
       std::lock_guard lock { m_drawCallMeta.mutex };

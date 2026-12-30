@@ -617,6 +617,9 @@ namespace dxvk {
     m_reorderedSurfaces.clear();
     m_reorderedSurfacesFirstIndexOffset.clear();
     m_pointInstancerBatches.clear();
+    // The previous TLAS still references these. Swapped only when the scene changed, so the list also stays valid for
+    // the frames that reuse the scene.
+    m_previousDynamicBlases.swap(m_activeDynamicBlases);
     m_activeDynamicBlases.clear();
     memset(m_pointInstancerSlotsPerType, 0, sizeof(m_pointInstancerSlotsPerType));
     for (auto& mergedInst : m_mergedInstances) {
@@ -1920,6 +1923,15 @@ namespace dxvk {
       VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_SHADER_READ_BIT);
 
     for (auto&& blas : m_blasPool) {
+      ctx->getCommandList()->trackResource<DxvkAccess::Read>(blas->accelStructure);
+    }
+
+    // Dynamic BLASes are owned by their BlasEntry rather than the pool. Keep those of the current and the previous TLAS
+    // alive until this command list has finished, since their entries can be destroyed while it is executing.
+    for (const auto& blas : m_activeDynamicBlases) {
+      ctx->getCommandList()->trackResource<DxvkAccess::Read>(blas->accelStructure);
+    }
+    for (const auto& blas : m_previousDynamicBlases) {
       ctx->getCommandList()->trackResource<DxvkAccess::Read>(blas->accelStructure);
     }
 

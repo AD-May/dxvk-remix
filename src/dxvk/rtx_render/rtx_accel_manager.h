@@ -251,6 +251,8 @@ private:
   // Tracks all dynamic BLAS references from the last full build so they can be
   // touched during the cached (skip) path to prevent GC from collecting them.
   std::vector<Rc<PooledBlas>> m_activeDynamicBlases;
+  // Dynamic BLASes that the previous TLAS references
+  std::vector<Rc<PooledBlas>> m_previousDynamicBlases;
 
   // --- Dynamics-only rebuild cached state ---
   // Per-bucket cache from the last build.  Each entry corresponds to one merged
