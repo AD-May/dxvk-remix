@@ -70,6 +70,28 @@ namespace dxvk {
     const uint32_t numDescriptors = uint32_t(std::max(size_t(1), engineObjects.size()));
     assert(numDescriptors <= kMaxBindlessResources);
     const size_t previousCount = table.bindlessDescSet != VK_NULL_HANDLE ? descriptorInfos.size() : 0;
+
+    // Descriptors that were never written hold whatever was in the memory of the pool, and descriptors past the end of a
+    // table that got smaller refer to destroyed resources. A shader that reaches one, such as with the index for "none",
+    // reads from an arbitrary address and loses the device. Point them all at the dummy resource instead.
+    const uint32_t firstUnused = numDescriptors;
+    const uint32_t endOfStale = table.bindlessDescSet != VK_NULL_HANDLE ? uint32_t(previousCount) : kMaxBindlessResources;
+    if (endOfStale > firstUnused) {
+      const std::vector<T> dummies(endOfStale - firstUnused, dummyDescriptor);
+      VkWriteDescriptorSet write = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+      write.descriptorType = Type;
+      write.dstArrayElement = firstUnused;
+      write.descriptorCount = uint32_t(dummies.size());
+      if constexpr (std::is_same_v<T, VkDescriptorImageInfo>) {
+        write.pImageInfo = dummies.data();
+      } else {
+        write.pBufferInfo = dummies.data();
+      }
+      if (table.updateDescriptors(1, &write) && endOfStale == kMaxBindlessResources) {
+        Logger::info(str::format("[Bindless] filled the unused descriptors from ", firstUnused, " of table type ", uint32_t(Type)));
+      }
+    }
+
     descriptorInfos.resize(numDescriptors);
     table.descriptorResources.resize(numDescriptors);
 

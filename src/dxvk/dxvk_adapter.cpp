@@ -43,6 +43,7 @@
 
 // NV-DXVK start: AMD FSR runtime probe
 #include "rtx_render/rtx_fork_hooks.h"
+#include "rtx_render/rtx_fork_gpu_breadcrumbs.h"
 // NV-DXVK end
 
 namespace dxvk {
@@ -387,10 +388,11 @@ namespace dxvk {
           DxvkDeviceFeatures  enabledFeatures) {
     DxvkDeviceExtensions devExtensions;
 
-    std::array<DxvkExt*, 46> devExtensionList = {{
+    std::array<DxvkExt*, 47> devExtensionList = {{
       &devExtensions.amdMemoryOverallocationBehaviour,
       &devExtensions.amdBufferMarker,
       &devExtensions.extDeviceFault,
+      &devExtensions.extDeviceAddressBindingReport,
       &devExtensions.amdShaderFragmentMask,
       &devExtensions.ext4444Formats,
       &devExtensions.extConservativeRasterization,
@@ -983,6 +985,21 @@ namespace dxvk {
       if (deviceFaultFeatures.deviceFault) {
         deviceFaultFeatures.pNext = const_cast<void*>(info.pNext);
         info.pNext = &deviceFaultFeatures;
+      }
+    }
+#endif
+
+#ifdef VK_EXT_device_address_binding_report
+    VkPhysicalDeviceAddressBindingReportFeaturesEXT addressBindingFeatures = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ADDRESS_BINDING_REPORT_FEATURES_EXT };
+    if (devExtensions.extDeviceAddressBindingReport && instance->extensions().extDebugUtils) {
+      VkPhysicalDeviceFeatures2 bindingFeatures2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &addressBindingFeatures };
+      m_vki->vkGetPhysicalDeviceFeatures2(m_handle, &bindingFeatures2);
+      addressBindingFeatures.pNext = nullptr;
+      if (addressBindingFeatures.reportAddressBinding) {
+        // Before the device, so that the addresses of all its resources are known.
+        RtxGpuAddressTracker::enable(m_vki);
+        addressBindingFeatures.pNext = const_cast<void*>(info.pNext);
+        info.pNext = &addressBindingFeatures;
       }
     }
 #endif

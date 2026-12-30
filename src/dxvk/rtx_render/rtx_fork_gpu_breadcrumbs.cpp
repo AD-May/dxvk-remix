@@ -23,7 +23,11 @@
 
 #include <algorithm>
 #include <cstring>
+#include <deque>
+#include <map>
+#include <mutex>
 #include <string>
+#include <vector>
 
 #include "../dxvk_adapter.h"
 #include "../dxvk_device.h"
@@ -115,6 +119,8 @@ namespace dxvk {
   }
 
   void RtxGpuBreadcrumbs::onFrame(uint64_t frameId) {
+    RtxGpuAddressTracker::setFrame(frameId);
+
     if (!m_initialized) {
       m_initialized = true;
       initialize();
@@ -133,6 +139,148 @@ namespace dxvk {
       result += str::format(isVram ? " vram=" : " shared=", memory.heaps[i].memoryAllocated >> 20, "/", memory.heaps[i].memoryBudget >> 20, "MB");
     }
     return result;
+  }
+
+  namespace {
+    struct AddressRange {
+      uint64_t address = 0;
+      uint64_t size = 0;
+      uint64_t handle = 0;
+      uint32_t objectType = 0;
+      uint32_t flags = 0;
+      uint64_t frameBound = 0;
+      uint64_t frameUnbound = 0;
+      std::string name;
+    };
+
+    struct AddressTrackerState {
+      std::mutex mutex;
+      std::map<uint64_t, AddressRange> live;
+      std::deque<AddressRange> unbound;
+      std::atomic<uint64_t> frame = { 0 };
+      VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
+    };
+
+    constexpr size_t kMaxUnboundRanges = 131072;
+
+    // Never destroyed, because the driver can report until the process ends.
+    AddressTrackerState& addressTracker() {
+      static AddressTrackerState* s_state = new AddressTrackerState();
+      return *s_state;
+    }
+
+    std::string describeRange(const AddressRange& range) {
+      return str::format("object type ", range.objectType, " handle=0x", std::hex, range.handle, " address=0x", range.address,
+        " size=0x", range.size, " flags=0x", range.flags, std::dec, " bound in frame ", range.frameBound,
+        range.name.empty() ? "" : " name=", range.name);
+    }
+
+#ifdef VK_EXT_device_address_binding_report
+    VKAPI_ATTR VkBool32 VKAPI_CALL onAddressBinding(
+      VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+      VkDebugUtilsMessageTypeFlagsEXT types,
+      const VkDebugUtilsMessengerCallbackDataEXT* pCallbackData,
+      void* pUserData) {
+      const VkBaseInStructure* pNext = pCallbackData != nullptr ? static_cast<const VkBaseInStructure*>(pCallbackData->pNext) : nullptr;
+      while (pNext != nullptr && pNext->sType != VK_STRUCTURE_TYPE_DEVICE_ADDRESS_BINDING_CALLBACK_DATA_EXT) {
+        pNext = pNext->pNext;
+      }
+      if (pNext == nullptr) {
+        return VK_FALSE;
+      }
+
+      const auto& data = *reinterpret_cast<const VkDeviceAddressBindingCallbackDataEXT*>(pNext);
+      AddressTrackerState& state = *static_cast<AddressTrackerState*>(pUserData);
+      const uint64_t frame = state.frame.load(std::memory_order_relaxed);
+
+      std::lock_guard<std::mutex> lock(state.mutex);
+      if (data.bindingType == VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT) {
+        AddressRange range;
+        range.address = data.baseAddress;
+        range.size = data.size;
+        range.flags = data.flags;
+        range.frameBound = frame;
+        if (pCallbackData->objectCount > 0 && pCallbackData->pObjects != nullptr) {
+          range.handle = pCallbackData->pObjects[0].objectHandle;
+          range.objectType = uint32_t(pCallbackData->pObjects[0].objectType);
+          if (pCallbackData->pObjects[0].pObjectName != nullptr) {
+            range.name = pCallbackData->pObjects[0].pObjectName;
+          }
+        }
+        state.live[data.baseAddress] = std::move(range);
+      } else {
+        auto entry = state.live.find(data.baseAddress);
+        if (entry != state.live.end()) {
+          entry->second.frameUnbound = frame;
+          state.unbound.push_back(std::move(entry->second));
+          state.live.erase(entry);
+          if (state.unbound.size() > kMaxUnboundRanges) {
+            state.unbound.pop_front();
+          }
+        }
+      }
+      return VK_FALSE;
+    }
+#endif
+  }
+
+  void RtxGpuAddressTracker::enable(const Rc<vk::InstanceFn>& vki) {
+#ifdef VK_EXT_device_address_binding_report
+    AddressTrackerState& state = addressTracker();
+    if (state.messenger != VK_NULL_HANDLE || vki->vkCreateDebugUtilsMessengerEXT == nullptr) {
+      return;
+    }
+
+    VkDebugUtilsMessengerCreateInfoEXT info = { VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT };
+    info.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT;
+    info.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_DEVICE_ADDRESS_BINDING_BIT_EXT;
+    info.pfnUserCallback = &onAddressBinding;
+    info.pUserData = &state;
+    const VkResult vr = vki->vkCreateDebugUtilsMessengerEXT(vki->instance(), &info, nullptr, &state.messenger);
+    Logger::info(str::format("[Fault] address tracking ", vr == VK_SUCCESS ? "enabled" : "failed to start"));
+#endif
+  }
+
+  void RtxGpuAddressTracker::setFrame(uint64_t frameId) {
+    addressTracker().frame.store(frameId, std::memory_order_relaxed);
+  }
+
+  void RtxGpuAddressTracker::describe(uint64_t address, uint64_t precision) {
+    AddressTrackerState& state = addressTracker();
+    std::lock_guard<std::mutex> lock(state.mutex);
+
+    if (state.live.empty()) {
+      Logger::err("[Fault]     address tracking has no data");
+      return;
+    }
+
+    const uint64_t last = address + precision - 1;
+    Logger::err(str::format("[Fault]     tracked ranges: live=", state.live.size(), " unbound=", state.unbound.size()));
+
+    // The first range that starts after the address, and the ones before it.
+    const auto next = state.live.upper_bound(last);
+    if (next != state.live.end()) {
+      Logger::err(str::format("[Fault]     next live range, 0x", std::hex, next->first - address, std::dec, " bytes after: ", describeRange(next->second)));
+    }
+    if (next != state.live.begin()) {
+      const AddressRange& range = std::prev(next)->second;
+      if (range.address + range.size > address) {
+        Logger::err(str::format("[Fault]     inside a live range: ", describeRange(range)));
+      } else {
+        Logger::err(str::format("[Fault]     previous live range, ended 0x", std::hex, address - (range.address + range.size), std::dec, " bytes before: ", describeRange(range)));
+      }
+    }
+
+    uint32_t found = 0;
+    for (auto range = state.unbound.rbegin(); range != state.unbound.rend() && found < 8; ++range) {
+      if (range->address <= last && address < range->address + range->size) {
+        Logger::err(str::format("[Fault]     was in a range that was unbound in frame ", range->frameUnbound, ": ", describeRange(*range)));
+        found++;
+      }
+    }
+    if (found == 0) {
+      Logger::err("[Fault]     no resource that was destroyed recently used this address");
+    }
   }
 
   void RtxGpuBreadcrumbs::noteFreedRange(uint64_t address, uint64_t size, uint32_t frameLastTouched) {
@@ -185,6 +333,7 @@ namespace dxvk {
       const uint64_t precision = std::max<uint64_t>(address.addressPrecision, 1);
       const uint64_t first = address.reportedAddress & ~(precision - 1);
       const uint64_t last = first + precision - 1;
+      RtxGpuAddressTracker::describe(first, precision);
       for (const FreedRange& range : m_freedRanges) {
         if (range.address <= last && first < range.address + range.size) {
           Logger::err(str::format("[Fault]     in a freed BLAS address=0x", std::hex, range.address, " size=0x", range.size, std::dec,

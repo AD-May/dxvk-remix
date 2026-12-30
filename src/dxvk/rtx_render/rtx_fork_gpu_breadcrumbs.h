@@ -32,6 +32,19 @@
 namespace dxvk {
 
   /**
+   * \brief Remembers which resource used which GPU addresses
+   *
+   * Filled by the driver through VK_EXT_device_address_binding_report. It tells for the address of a GPU fault whether
+   * it belongs to a resource, to one that was destroyed, or to nothing.
+   */
+  class RtxGpuAddressTracker {
+  public:
+    static void enable(const Rc<vk::InstanceFn>& vki);
+    static void setFrame(uint64_t frameId);
+    static void describe(uint64_t address, uint64_t precision);
+  };
+
+  /**
    * \brief Records how far the GPU got, for the log of a device loss
    *
    * Every marker is written twice into host memory with VK_AMD_buffer_marker: once when the command processor
